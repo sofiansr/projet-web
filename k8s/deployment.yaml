@@ -51,7 +51,7 @@ spec:
             tcpSocket: { port: 2181 }
             initialDelaySeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
 ---
 apiVersion: apps/v1
@@ -87,7 +87,7 @@ spec:
             tcpSocket: { port: 9092 }
             initialDelaySeconds: 10
           resources:
-            requests: { cpu: 200m, memory: 512Mi }
+            requests: { cpu: 100m, memory: 512Mi }
             limits: { memory: 1Gi }
 
 # ===================== Étape 1 & 2 : Monitor et Superviseur =====================
@@ -132,7 +132,7 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8080 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
 ---
 apiVersion: apps/v1
@@ -168,7 +168,7 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8080 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
 
 # ===================== Philosophes (5 pods, ID = index du pod) =====================
@@ -216,7 +216,7 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8080 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
 
 # ===================== Partie 5 : Master-Worker =====================
@@ -255,7 +255,7 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8080 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
 ---
 apiVersion: apps/v1
@@ -298,5 +298,5 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8080 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 256Mi }
             limits: { memory: 512Mi }
