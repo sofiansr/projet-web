@@ -30,6 +30,9 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: monitor
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      TOTAL_PHILOSOPHERS: 5
+      # false en mode token (2 fourchettes quelconques), true pour naive / supervisor-client / zookeeper
+      CHECK_NEIGHBORS: ${CHECK_NEIGHBORS:-false}
 
   supervisor:
     build: .
