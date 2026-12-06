@@ -1,5 +1,6 @@
 package com.example.projetweb2.support;
 
+import java.util.Collection;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
@@ -25,22 +26,37 @@ public class ForkRegistry {
         }
     }
 
-    /** @return false si une des deux fourchettes est déjà tenue par un autre philosophe. */
-    public boolean take(int philosopher, int left, int right) {
-        boolean ok = holders.compareAndSet(left, FREE, philosopher);
-        ok &= holders.compareAndSet(right, FREE, philosopher);
+    /** @return false si une des fourchettes est déjà tenue par un autre philosophe. */
+    public boolean take(int philosopher, int... forks) {
+        boolean ok = true;
+        for (int fork : forks) {
+            ok &= holders.compareAndSet(fork, FREE, philosopher);
+        }
         if (!ok) {
             violations.incrementAndGet();
         }
         return ok;
     }
 
-    public void release(int philosopher, int left, int right) {
-        holders.compareAndSet(left, philosopher, FREE);
-        holders.compareAndSet(right, philosopher, FREE);
+    public boolean take(int philosopher, Collection<Integer> forks) {
+        return take(philosopher, toArray(forks));
+    }
+
+    public void release(int philosopher, int... forks) {
+        for (int fork : forks) {
+            holders.compareAndSet(fork, philosopher, FREE);
+        }
+    }
+
+    public void release(int philosopher, Collection<Integer> forks) {
+        release(philosopher, toArray(forks));
     }
 
     public int violations() {
         return violations.get();
+    }
+
+    private static int[] toArray(Collection<Integer> forks) {
+        return forks.stream().mapToInt(Integer::intValue).toArray();
     }
 }

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -17,7 +18,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Complète TokenStrategyTest (Dev 2) : départ simultané, délais aléatoires, durée fixe,
  * vérification par un registre indépendant, et mesures d'équité pour le rapport.
+ * Chaque philosophe mange avec deux fourchettes quelconques (pas forcément ses voisines).
  */
 class TokenConcurrencyTest {
 
@@ -34,7 +35,7 @@ class TokenConcurrencyTest {
     private static final long RUN_MS = 3_000;
 
     @Test
-    void neighboursNeverEatTogetherAndEveryPhilosopherEats() {
+    void noForkIsEverSharedAndEveryPhilosopherEats() {
         // Un interblocage bloquerait acquireForks() : le timeout le transforme en échec.
         assertTimeoutPreemptively(Duration.ofSeconds(30), this::runDinner);
     }
@@ -62,15 +63,15 @@ class TokenConcurrencyTest {
                     while (System.currentTimeMillis() < deadline) {
                         me.acquireForks(id);
 
-                        // Pendant que je mange, je détiens les deux fourchettes partagées avec
-                        // mes voisins : aucun d'eux ne peut manger, sans risque de faux positif.
-                        registry.take(id, id, (id + 1) % N);
-                        assertFalse(philosophers.get((id + N - 1) % N).isEating(), "voisin gauche mange");
-                        assertFalse(philosophers.get((id + 1) % N).isEating(), "voisin droit mange");
+                        // Deux fourchettes quelconques : on vérifie que ces deux jetons ne sont
+                        // tenus par aucun autre philosophe en train de manger.
+                        Set<Integer> forks = me.getEatingForks();
+                        assertEquals(2, forks.size(), "P" + id + " mange sans deux fourchettes");
+                        registry.take(id, forks);
                         meals.incrementAndGet(id);
                         Thread.sleep(ThreadLocalRandom.current().nextInt(3)); // mange
 
-                        registry.release(id, id, (id + 1) % N);
+                        registry.release(id, forks);
                         me.releaseForks(id);
                         Thread.sleep(ThreadLocalRandom.current().nextInt(3)); // pense
                     }
