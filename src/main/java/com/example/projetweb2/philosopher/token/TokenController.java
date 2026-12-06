@@ -21,7 +21,7 @@ public class TokenController {
         tokenStrategy.onRequest(req);
     }
 
-    @PostMapping("/receive")
+    @PostMapping("/grant")
     public void receiveToken(@RequestBody TokenMessage msg) {
         tokenStrategy.onToken(msg);
     }

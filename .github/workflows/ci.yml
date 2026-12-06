@@ -1,0 +1,77 @@
+# CI/CD du projet « Dîner des philosophes »
+#  1. test   : compilation + tous les tests Maven (unitaires, intégration, concurrence, résilience)
+#  2. deploy : image Docker, déploiement sur un cluster Kubernetes éphémère (kind),
+#              puis tests de fumée : les services répondent-ils vraiment ?
+#              Seulement sur master et les pull requests (~10 min de runner).
+name: CI
+
+on:
+  push:
+    branches: [master, "feat/**"]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build et tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Aligné sur <java.version> du pom.xml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # Kafka est embarqué dans les tests : aucun service externe n'est nécessaire.
+      - name: mvn verify
+        run: bash mvnw -B -ntp verify   # mvnw n'a pas le droit d'exécution dans le dépôt
+
+      # Rapports consultables même si le job échoue
+      - name: Rapports de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
+  deploy:
+    name: Déploiement kind et tests de fumée
+    runs-on: ubuntu-latest
+    needs: test
+    # Un push sur une branche feat/** ne lance que le job "test".
+    if: github.ref == 'refs/heads/master' || github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image Docker
+        run: docker build -t projet-web:latest .
+
+      - name: Cluster kind
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: philosophers
+
+      # L'image n'est pas publiée : on la copie directement dans le nœud kind.
+      - name: Chargement de l'image dans le cluster
+        run: kind load docker-image projet-web:latest --name philosophers
+
+      - name: Déploiement
+        run: kubectl apply -f k8s/
+
+      - name: Tests de fumée
+        run: bash k8s/smoke-test.sh
+
+      - name: Diagnostic en cas d'échec
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods | tail -n 200
+          for p in $(kubectl get pods -o name); do echo "===== $p"; kubectl logs "$p" --tail=80 || true; done
