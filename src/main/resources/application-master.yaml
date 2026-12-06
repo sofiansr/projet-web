@@ -1,7 +1,7 @@
 # Profil "master" (partie 5 : Master-Worker sur un graphe)
 graph:
   # URLs des Workers séparées par des virgules
-  workers-urls: ${WORKERS_URLS:http://localhost:8081,http://localhost:8082}
+  workers-urls: ${WORKERS_URLS:http://localhost:8091,http://localhost:8092}
   # Délai max d'une tentative ; au-delà la tâche est relancée sur un autre Worker
   worker-timeout-ms: ${WORKER_TIMEOUT_MS:2000}
   # Nombre max de tentatives par tâche (0 = nombre de workers + 1)

@@ -1,6 +1,10 @@
 spring:
   application:
     name: projet-web2
+  kafka:
+    producer:
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
 app:
-  philosopher-id: ${PHILOSOPHER_ID}
+  philosopher-id: ${PHILOSOPHER_ID:0}
+  total-philosophers: ${TOTAL_PHILOSOPHERS:5}

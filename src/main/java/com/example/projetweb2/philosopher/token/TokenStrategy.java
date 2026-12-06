@@ -10,11 +10,14 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 @Slf4j
@@ -22,47 +25,57 @@ import java.util.function.Consumer;
 @Profile("token")
 public class TokenStrategy implements EatingStrategy {
 
-    private final int philosopherId;
-    private final int leftFork;
-    private final int rightFork;
-    private final int leftNeighbor;
-    private final int rightNeighbor;
+    private static final Comparator<ForkRequest> PRIORITY_ORDER = Comparator
+            .comparingInt(ForkRequest::timestamp)
+            .thenComparingInt(ForkRequest::requesterId);
 
+    private final int philosopherId;
+    private final int totalPhilosophers;
+    private final long retryTimeoutMs;
     private final TokenTransport transport;
     private final LamportClock clock;
 
-    private final Set<Integer> ownedForks = new HashSet<>();
-    private final Map<Integer, ForkRequest> deferredRequests = new HashMap<>();
-
     private PhilosopherState state = PhilosopherState.THINKING;
-    private int myRequestTimestamp = Integer.MAX_VALUE;
+    private int requestTimestamp = -1;
+
+    // Jetons actuellement détenus par ce philosophe (démarre avec sa fourchette F_i)
+    private final Set<Integer> ownedForks = new HashSet<>();
+    // Les 2 jetons verrouillés pendant le repas
+    private final Set<Integer> eatingForks = new HashSet<>();
+    // Demandes mémorisées (clé = requesterId pour dédupliquer les retransmissions)
+    private final Map<Integer, ForkRequest> deferredRequests = new HashMap<>();
 
     @Autowired
     public TokenStrategy(
             @Value("${app.philosopher-id:0}") int philosopherId,
             @Value("${app.total-philosophers:5}") int totalPhilosophers,
+            @Value("${app.token-retry-timeout-ms:300}") long retryTimeoutMs,
             TokenTransport transport,
             LamportClock clock) {
+        if (totalPhilosophers < 2) {
+            throw new IllegalArgumentException("totalPhilosophers doit être >= 2");
+        }
         this.philosopherId = philosopherId;
+        this.totalPhilosophers = totalPhilosophers;
+        this.retryTimeoutMs = retryTimeoutMs;
         this.transport = transport;
         this.clock = clock;
-
-        this.leftFork = philosopherId;
-        this.rightFork = (philosopherId + 1) % totalPhilosophers;
-        this.leftNeighbor = (philosopherId - 1 + totalPhilosophers) % totalPhilosophers;
-        this.rightNeighbor = (philosopherId + 1) % totalPhilosophers;
-
-        // Règle d'init : la fourchette i est détenue au départ par le philosophe i
         this.ownedForks.add(philosopherId);
     }
 
-    // ---------- API publique ----------
+    public TokenStrategy(int philosopherId, int totalPhilosophers, TokenTransport transport, LamportClock clock) {
+        this(philosopherId, totalPhilosophers, 300L, transport, clock);
+    }
 
     @Override
     public void acquireForks(int ignored) throws InterruptedException {
-        becomeHungryAndRequestMissingForks();
+        becomeHungryAndBroadcast();
         try {
-            awaitBothForks();
+            while (!tryStartEatingOrWait()) {
+                rebroadcastRequest();
+            }
+            // Cède immédiatement d'éventuelles fourchettes en surplus (> 2)
+            sendAfterUnlock(this::serveDeferredRequests);
         } catch (InterruptedException e) {
             releaseForks(ignored);
             throw e;
@@ -72,38 +85,33 @@ public class TokenStrategy implements EatingStrategy {
     @Override
     public void releaseForks(int ignored) {
         sendAfterUnlock(out -> {
+            eatingForks.clear();
             state = PhilosopherState.THINKING;
-            myRequestTimestamp = Integer.MAX_VALUE;
-
-            // On ne sert (et ne retire) que les demandes dont on détient actuellement le jeton
-            deferredRequests.values().removeIf(req -> {
-                if (!ownedForks.contains(req.forkId())) {
-                    return false;
-                }
-                giveFork(req, out);
-                return true;
-            });
+            requestTimestamp = -1;
+            serveDeferredRequests(out);
         });
     }
 
-    public void onRequest(ForkRequest req) {
+    public void onRequest(ForkRequest request) {
+        if (request.requesterId() == philosopherId) {
+            return;
+        }
         sendAfterUnlock(out -> {
-            clock.update(req.timestamp());
-            serveOrDefer(req, out);
-        });
-    }
-
-    public void onToken(TokenMessage msg) {
-        sendAfterUnlock(out -> {
-            clock.update(msg.timestamp());
-            ownedForks.add(msg.forkId());
-            notifyAll();
-
-            // Traite immédiatement une demande qui attendait l'arrivée de ce jeton
-            ForkRequest pending = deferredRequests.remove(msg.forkId());
-            if (pending != null) {
-                serveOrDefer(pending, out);
+            clock.update(request.timestamp());
+            ForkRequest existing = deferredRequests.get(request.requesterId());
+            if (existing == null || request.timestamp() >= existing.timestamp()) {
+                deferredRequests.put(request.requesterId(), request);
             }
+            serveDeferredRequests(out);
+        });
+    }
+
+    public void onToken(TokenMessage message) {
+        sendAfterUnlock(out -> {
+            clock.update(message.timestamp());
+            ownedForks.add(message.forkId());
+            notifyAll();
+            serveDeferredRequests(out);
         });
     }
 
@@ -111,70 +119,134 @@ public class TokenStrategy implements EatingStrategy {
         return state == PhilosopherState.EATING;
     }
 
-    // ---------- Étapes de acquireForks ----------
+    public synchronized Set<Integer> getEatingForks() {
+        return Set.copyOf(eatingForks);
+    }
 
-    private void becomeHungryAndRequestMissingForks() {
+    public synchronized Set<Integer> getOwnedForks() {
+        return Set.copyOf(ownedForks);
+    }
+
+    // ------------------------------------------------------------------ Logique interne
+
+    private void becomeHungryAndBroadcast() {
         sendAfterUnlock(out -> {
             state = PhilosopherState.HUNGRY;
-            myRequestTimestamp = clock.tick();
-            requestIfMissing(leftFork, leftNeighbor, out);
-            requestIfMissing(rightFork, rightNeighbor, out);
+            requestTimestamp = clock.tick();
+            if (ownedForks.size() < 2) {
+                broadcastRequest(out);
+            }
         });
     }
 
-    private synchronized void awaitBothForks() throws InterruptedException {
-        while (!hasBothForks()) {
-            wait();
-        }
-        state = PhilosopherState.EATING;
-        log.info("[P{}] Possède les jetons {} et {}, commence à manger", philosopherId, leftFork, rightFork);
+    private void rebroadcastRequest() {
+        sendAfterUnlock(out -> {
+            if (state == PhilosopherState.HUNGRY && ownedForks.size() < 2) {
+                log.debug("[P{}] Timeout d'attente, retransmission de la demande (ts={})",
+                        philosopherId, requestTimestamp);
+                broadcastRequest(out);
+            }
+        });
     }
 
-    // ---------- Règles métier (appelées sous verrou) ----------
+    private void broadcastRequest(List<Runnable> out) {
+        // On conserve le même requestTimestamp lors des retransmissions pour garantir l'équité
+        ForkRequest req = new ForkRequest(philosopherId, requestTimestamp);
+        for (int peer = 0; peer < totalPhilosophers; peer++) {
+            if (peer != philosopherId) {
+                int target = peer;
+                out.add(() -> transport.sendRequest(target, req));
+            }
+        }
+    }
 
-    private void serveOrDefer(ForkRequest req, List<Runnable> out) {
-        if (!ownedForks.contains(req.forkId()) || hasPriorityOver(req)) {
-            deferredRequests.put(req.forkId(), req);
+    private synchronized boolean tryStartEatingOrWait() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryTimeoutMs);
+        while (ownedForks.size() < 2) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) {
+                return false;
+            }
+            wait(remainingMs);
+        }
+        Iterator<Integer> it = ownedForks.iterator();
+        eatingForks.clear();
+        eatingForks.add(it.next());
+        eatingForks.add(it.next());
+        state = PhilosopherState.EATING;
+        log.info("[P{}] Possède les jetons {}, commence à manger", philosopherId, eatingForks);
+        return true;
+    }
+
+    /**
+     * Attribue automatiquement les fourchettes disponibles aux demandes en attente,
+     * par ordre de priorité Lamport (timestamp croissant, puis requesterId croissant).
+     */
+    private void serveDeferredRequests(List<Runnable> out) {
+        if (deferredRequests.isEmpty() || ownedForks.isEmpty()) {
             return;
         }
+        List<ForkRequest> sorted = new ArrayList<>(deferredRequests.values());
+        sorted.sort(PRIORITY_ORDER);
 
-        giveFork(req, out);
-
-        // Si on a faim en cédant le jeton à un plus prioritaire, on le redemande aussitôt
-        if (state == PhilosopherState.HUNGRY) {
-            ForkRequest reRequest = new ForkRequest(philosopherId, req.forkId(), myRequestTimestamp);
-            out.add(() -> transport.sendRequest(req.requesterId(), reRequest));
+        for (ForkRequest req : sorted) {
+            Integer forkToGive = pickForkToGive(req);
+            if (forkToGive == null) {
+                break;
+            }
+            deferredRequests.remove(req.requesterId());
+            giveFork(req.requesterId(), forkToGive, out);
         }
     }
 
-    private boolean hasBothForks() {
-        return ownedForks.contains(leftFork) && ownedForks.contains(rightFork);
-    }
-
-    private boolean hasPriorityOver(ForkRequest req) {
+    private Integer pickForkToGive(ForkRequest req) {
+        if (ownedForks.isEmpty()) {
+            return null;
+        }
         return switch (state) {
-            case EATING -> true;
-            case THINKING, DONE -> false;
-            case HUNGRY -> myRequestTimestamp < req.timestamp()
-                    || (myRequestTimestamp == req.timestamp() && philosopherId < req.requesterId());
+            case THINKING, DONE -> ownedForks.iterator().next();
+            case EATING -> ownedForks.stream()
+                    .filter(f -> !eatingForks.contains(f))
+                    .findFirst()
+                    .orElse(null);
+            case HUNGRY -> {
+                if (ownedForks.size() > 2) {
+                    yield ownedForks.iterator().next();
+                }
+                if (ownedForks.size() == 1 && hasHigherPriority(req)) {
+                    yield ownedForks.iterator().next();
+                }
+                yield null;
+            }
         };
     }
 
-    private void requestIfMissing(int fork, int neighbor, List<Runnable> out) {
-        if (ownedForks.contains(fork)) {
-            return;
-        }
-        ForkRequest req = new ForkRequest(philosopherId, fork, myRequestTimestamp);
-        out.add(() -> transport.sendRequest(neighbor, req));
+    private boolean hasHigherPriority(ForkRequest req) {
+        return req.timestamp() < requestTimestamp
+                || (req.timestamp() == requestTimestamp && req.requesterId() < philosopherId);
     }
 
-    private void giveFork(ForkRequest req, List<Runnable> out) {
-        ownedForks.remove(req.forkId());
-        TokenMessage msg = new TokenMessage(req.forkId(), philosopherId, clock.tick());
-        out.add(() -> transport.sendToken(req.requesterId(), msg));
+    private void giveFork(int toPhilosopher, int forkId, List<Runnable> out) {
+        ownedForks.remove(forkId);
+        TokenMessage msg = new TokenMessage(forkId, philosopherId, clock.tick());
+        out.add(() -> {
+            try {
+                transport.sendToken(toPhilosopher, msg);
+            } catch (RuntimeException e) {
+                log.warn("[P{}] Échec d'envoi du jeton {} vers P{} -> récupération locale",
+                        philosopherId, forkId, toPhilosopher, e);
+                reclaimFork(forkId);
+            }
+        });
     }
 
-    // ---------- Exécution réseau hors verrou ----------
+    private void reclaimFork(int forkId) {
+        sendAfterUnlock(out -> {
+            ownedForks.add(forkId);
+            notifyAll();
+            serveDeferredRequests(out);
+        });
+    }
 
     private void sendAfterUnlock(Consumer<List<Runnable>> criticalSection) {
         List<Runnable> out = new ArrayList<>();
@@ -185,7 +257,7 @@ public class TokenStrategy implements EatingStrategy {
             try {
                 task.run();
             } catch (RuntimeException e) {
-                log.error("[P{}] Échec d'envoi réseau", philosopherId, e);
+                log.warn("[P{}] Échec d'envoi réseau : {}", philosopherId, e.getMessage());
             }
         }
     }
