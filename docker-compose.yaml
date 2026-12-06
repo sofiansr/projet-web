@@ -37,8 +37,9 @@ services:
       - "8089:8080"
     environment:
       SPRING_PROFILES_ACTIVE: supervisor
-      TOTAL_FORKS: 5
-      USE_LOCK: "true" # Passer à "false" pour démontrer le bug de l'étape 3.1
+      TOTAL_PHILOSOPHERS: 5
+      # Modes disponibles : ONE_BY_ONE | NO_LOCK | WITH_LOCK
+      SUPERVISOR_MODE: ${SUPERVISOR_MODE:-WITH_LOCK}
 
   philosopher-0: &philosopher-base
     build: .
@@ -50,13 +51,14 @@ services:
     ports:
       - "8081:8080"
     environment: &philosopher-env
-      # Changer le profil selon l'étape testée : naive | supervisor-client | token | zookeeper
+      # Modes disponibles : naive | supervisor-client | token | zookeeper
       SPRING_PROFILES_ACTIVE: ${PHILOSOPHER_MODE:-token}
       PHILOSOPHER_ID: 0
       TOTAL_PHILOSOPHERS: 5
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ZOOKEEPER_CONNECT: zookeeper:2181
       SUPERVISOR_URL: http://supervisor:8080
+      SUPERVISOR_MODE: ${SUPERVISOR_MODE:-WITH_LOCK}
       PEERS_URLS: http://philosopher-0:8080,http://philosopher-1:8080,http://philosopher-2:8080,http://philosopher-3:8080,http://philosopher-4:8080
 
   philosopher-1:
@@ -90,3 +92,32 @@ services:
     environment:
       <<: *philosopher-env
       PHILOSOPHER_ID: 4
+
+  # --- Partie 5 : Graphes distribués ---
+  worker-1:
+    build: .
+    profiles: ["graph"]
+    ports:
+      - "8091:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: worker
+
+  worker-2:
+    build: .
+    profiles: ["graph"]
+    ports:
+      - "8092:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: worker
+
+  master:
+    build: .
+    profiles: ["graph"]
+    depends_on:
+      - worker-1
+      - worker-2
+    ports:
+      - "8090:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: master
+      WORKERS_URLS: http://worker-1:8080,http://worker-2:8080
