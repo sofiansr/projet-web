@@ -47,6 +47,11 @@ for i in $(seq 1 60); do
   sleep 5
 done
 
+echo "== Monitor : aucune violation d'exclusion mutuelle (superviseur WITH_LOCK)"
+R=$(curl -fsS http://localhost:18081/dashboard/violations)
+[ "$R" = "[]" ] || { echo "   ÉCHEC : $R"; exit 1; }
+echo "   OK"
+
 echo "== Résilience : suppression du pod worker-1 puis nouveau calcul"
 # On attend la disparition du pod : son remplaçant n'est pas encore prêt pendant le calcul.
 kubectl delete pod worker-1

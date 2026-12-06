@@ -23,9 +23,9 @@ data:
   WORKER_TIMEOUT_MS: "2000"
   WORKER_MAX_ATTEMPTS: "0"              # 0 = nombre de workers + 1
   WORKER_SUSPICION_MS: "5000"
-  # Le profil "token" ne définit pas de sérialiseur JSON pour Kafka (défaut signalé au groupe) :
-  # on le fournit ici pour que tous les profils de philosophes puissent publier leurs événements.
-  SPRING_KAFKA_PRODUCER_VALUE_SERIALIZER: "org.springframework.kafka.support.serializer.JsonSerializer"
+  # Monitor : "true" = deux voisins ne mangent jamais ensemble (naive, supervisor-client,
+  # zookeeper) ; "false" en mode token, où un philosophe prend deux fourchettes quelconques.
+  CHECK_NEIGHBORS: "true"
   # Sondes Kubernetes : /actuator/health/liveness et /actuator/health/readiness
   MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
 
@@ -116,6 +116,10 @@ spec:
             - { name: SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET, value: "earliest" }
             - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
               valueFrom: { configMapKeyRef: { name: philosophers-config, key: SPRING_KAFKA_BOOTSTRAP_SERVERS } }
+            - name: TOTAL_PHILOSOPHERS
+              valueFrom: { configMapKeyRef: { name: philosophers-config, key: TOTAL_PHILOSOPHERS } }
+            - name: CHECK_NEIGHBORS
+              valueFrom: { configMapKeyRef: { name: philosophers-config, key: CHECK_NEIGHBORS } }
           # startupProbe : laisse jusqu'à 3 min au démarrage de la JVM (nœud chargé, CI)
           startupProbe:
             httpGet: { path: /actuator/health/liveness, port: 8080 }
