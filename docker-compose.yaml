@@ -1,0 +1,92 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  monitor:
+    build: .
+    ports:
+      - "8080:8080"
+    depends_on:
+      - kafka
+    environment:
+      SPRING_PROFILES_ACTIVE: monitor
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+
+  supervisor:
+    build: .
+    ports:
+      - "8089:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: supervisor
+      TOTAL_FORKS: 5
+      USE_LOCK: "true" # Passer à "false" pour démontrer le bug de l'étape 3.1
+
+  philosopher-0: &philosopher-base
+    build: .
+    depends_on:
+      - kafka
+      - zookeeper
+      - monitor
+      - supervisor
+    ports:
+      - "8081:8080"
+    environment: &philosopher-env
+      # Changer le profil selon l'étape testée : naive | supervisor-client | token | zookeeper
+      SPRING_PROFILES_ACTIVE: ${PHILOSOPHER_MODE:-token}
+      PHILOSOPHER_ID: 0
+      TOTAL_PHILOSOPHERS: 5
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ZOOKEEPER_CONNECT: zookeeper:2181
+      SUPERVISOR_URL: http://supervisor:8080
+      PEERS_URLS: http://philosopher-0:8080,http://philosopher-1:8080,http://philosopher-2:8080,http://philosopher-3:8080,http://philosopher-4:8080
+
+  philosopher-1:
+    <<: *philosopher-base
+    ports:
+      - "8082:8080"
+    environment:
+      <<: *philosopher-env
+      PHILOSOPHER_ID: 1
+
+  philosopher-2:
+    <<: *philosopher-base
+    ports:
+      - "8083:8080"
+    environment:
+      <<: *philosopher-env
+      PHILOSOPHER_ID: 2
+
+  philosopher-3:
+    <<: *philosopher-base
+    ports:
+      - "8084:8080"
+    environment:
+      <<: *philosopher-env
+      PHILOSOPHER_ID: 3
+
+  philosopher-4:
+    <<: *philosopher-base
+    ports:
+      - "8085:8080"
+    environment:
+      <<: *philosopher-env
+      PHILOSOPHER_ID: 4
