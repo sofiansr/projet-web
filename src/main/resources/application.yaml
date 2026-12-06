@@ -1,3 +1,6 @@
 spring:
   application:
     name: projet-web2
+
+app:
+  philosopher-id: ${PHILOSOPHER_ID}
