@@ -1,4 +1,6 @@
 package com.example.projetweb2.philosopher.token;
 
-public record ForkRequest(int requesterId, int forkId, int timestamp) {
+// Un philosophe demande n'importe quelle fourchette disponible (à tout le monde)
+
+public record ForkRequest(int requesterId, int timestamp) {
 }
